@@ -1,4 +1,4 @@
-name: Linux-Ludus-Bore-LLVM-BBR
+name: Linux-Ludus-Bore-LLVM-BBR-Fedora
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         default: "modprobed"
         required: true
       cpu_opt:
-        description: "Processor opt (p.e. znver3, x86-64-v3, tigerlake)"
+        description: "Processor opt (p.e. znver5, x86-64-v3, tigerlake)"
         default: "x86-64-v3"
         required: true
       kernel_version:
@@ -36,9 +36,10 @@ jobs:
     runs-on: ubuntu-24.04
 
     env:
-      DEBIAN_FRONTEND: noninteractive
+      # Imagen de Fedora usada para compilar y empaquetar los RPM.
+      FEDORA_IMAGE: "fedora:45"
       # ====== Valores base para linux-tkg ======
-      _distro: "Debian"
+      _distro: "Fedora"
       _compiler: "llvm"
       _llvm_ias: "1"
       _lto_mode: "thin"
@@ -65,12 +66,14 @@ jobs:
 
     steps:
       # ===== PASO 1: Liberar espacio en disco (CRÍTICO para kernel 6.18+) =====
+      # Se hace en el runner Ubuntu (host), ya que el build corre en un
+      # contenedor Docker cuya capa no libera el disco del host.
       - name: Liberar espacio en disco (~30GB)
         run: |
           echo "::group::Disk space BEFORE cleanup"
           df -h /
           echo "::endgroup::"
-          
+
           echo "Removing unnecessary software..."
           sudo rm -rf /usr/share/dotnet || true
           sudo rm -rf /usr/local/lib/android || true
@@ -87,41 +90,19 @@ jobs:
           sudo rm -rf /usr/local/lib/heroku || true
           sudo rm -rf /opt/hostedtoolcache/Python || true
           sudo rm -rf /opt/hostedtoolcache/Ruby || true
-          
+
           echo "Pruning Docker images..."
           docker system prune -af --volumes || true
-          
+
           echo "Cleaning apt cache (keeping lists)..."
           sudo apt-get clean || true
-          
+
           echo "::group::Disk space AFTER cleanup"
           df -h /
           echo "::endgroup::"
 
-      # ===== PASO 2: Instalar dependencias de compilación =====  
-      - name: Instalar dependencias de compilación
-        run: |
-          sudo apt-get update
-          # Dependencias básicas de compilación
-          sudo apt-get install -y --no-install-recommends \
-            ca-certificates curl git xz-utils \
-            build-essential fakeroot dpkg-dev debhelper \
-            bc bison flex libssl-dev libelf-dev dwarves \
-            clang-19 lld-19 llvm-19 ccache libncurses-dev rsync \
-            pkg-config file zstd kmod cpio \
-            libdw-dev qtbase5-dev schedtool wget lz4
-            
-      - name: Forzar LLVM 19 como toolchain por defecto
-        run: |
-          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-19 100
-          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-19 100
-          sudo update-alternatives --install /usr/bin/ld.lld ld.lld /usr/bin/ld.lld-19 100
-          sudo update-alternatives --install /usr/bin/llvm-ar llvm-ar /usr/bin/llvm-ar-19 100
-          sudo update-alternatives --install /usr/bin/llvm-nm llvm-nm /usr/bin/llvm-nm-19 100
-          sudo update-alternatives --install /usr/bin/llvm-objcopy llvm-objcopy /usr/bin/llvm-objcopy-19 100
-          sudo update-alternatives --install /usr/bin/llvm-strip llvm-strip /usr/bin/llvm-strip-19 100
-          sudo update-alternatives --install /usr/bin/llvm-ranlib llvm-ranlib /usr/bin/llvm-ranlib-19 100
-          sudo update-alternatives --install /usr/bin/llvm-config llvm-config /usr/bin/llvm-config-19 100
+      - name: Descargar imagen Fedora 45
+        run: docker pull "$FEDORA_IMAGE"
 
       - name: Checkout (este repo)
         uses: actions/checkout@v5
@@ -178,15 +159,15 @@ jobs:
                 exit 1
               fi
 
-              mkdir -p ~/.config
-              cp "$SRC_DB" ~/.config/modprobed.db
-              chmod 600 ~/.config/modprobed.db
-              echo "Archivo modprobed.db copiado a: $(realpath ~/.config/modprobed.db)"
-              ls -la ~/.config/modprobed.db
-              echo "_modprobeddb=true"      >> $GITHUB_ENV
-              echo "_kernel_on_diet=false"  >> $GITHUB_ENV
-              echo "_modprobeddb_db_path=$(realpath ~/.config/modprobed.db)" >> $GITHUB_ENV
-              echo "mode=modprobed"         >> $GITHUB_OUTPUT
+              # Se copia al workspace para que sea visible dentro del contenedor Fedora.
+              DB_PATH="$GITHUB_WORKSPACE/.modprobed.db"
+              cp "$SRC_DB" "$DB_PATH"
+              chmod 600 "$DB_PATH"
+              echo "modprobed.db copiado a: $DB_PATH (desde $SRC_DB)"
+              echo "_modprobeddb=true"              >> $GITHUB_ENV
+              echo "_kernel_on_diet=false"          >> $GITHUB_ENV
+              echo "_modprobeddb_db_path=$DB_PATH"  >> $GITHUB_ENV
+              echo "mode=modprobed"                 >> $GITHUB_OUTPUT
               ;;
             diet)
               echo "_kernel_on_diet=true"   >> $GITHUB_ENV
@@ -209,22 +190,20 @@ jobs:
         run: |
           echo "Kernel:         $_version"
           echo "CPU opt:        $_processor_opt"
-          echo "Scheduler:       $_cpusched"
-          echo "Localversion:    $_kernel_localversion"
-          echo "Compiler:        $_compiler (LTO=$_lto_mode IAS=$_llvm_ias)"
-          echo "Gov:             $_default_cpu_gov"
-          echo "TCP:             $_tcp_cong_alg"
-          echo "Tickless:        $_tickless / HZ=$_timer_freq"
-          echo "Diet:            $_kernel_on_diet"
-          echo "modprobeddb:     $_modprobeddb (path $_modprobeddb_db_path)"
-          echo "menunconfig:     $_menunconfig"
-          echo "cmdline:         $_custom_commandline"
+          echo "Scheduler:      $_cpusched"
+          echo "Localversion:   $_kernel_localversion"
+          echo "Compiler:       $_compiler (LTO=$_lto_mode IAS=$_llvm_ias)"
+          echo "Gov:            $_default_cpu_gov"
+          echo "TCP:            $_tcp_cong_alg"
+          echo "Tickless:       $_tickless / HZ=$_timer_freq"
+          echo "Diet:           $_kernel_on_diet"
+          echo "modprobeddb:    $_modprobeddb (path $_modprobeddb_db_path)"
+          echo "menunconfig:    $_menunconfig"
+          echo "cmdline:        $_custom_commandline"
+          echo "Fedora image:   $FEDORA_IMAGE"
+          docker run --rm "$FEDORA_IMAGE" cat /etc/fedora-release
           echo "Disk space available:"
           df -h /
-          echo "=== LLVM toolchain en uso ==="
-          clang --version
-          ld.lld --version
-          llvm-ar --version
 
       - name: Clonar linux-tkg
         run: |
@@ -233,25 +212,22 @@ jobs:
           git fetch --all --tags
           git checkout master
 
-      - name: Configurar BTF y AppArmor (fragmento .myfrag)
+      - name: Configurar BTF y SELinux (fragmento .myfrag)
         working-directory: linux-tkg
         run: |
           # BTF: necesario para bpf-restrict-fs y el monitor sysctl de systemd-networkd.
-          # AppArmor: perfil LSM esperado por Ubuntu (debe figurar en CONFIG_LSM).
           # El fragmento debe ordenar después de los ajustes de _debugdisable (que pone
           # DEBUG_INFO_NONE=y antes de fusionar los .myfrag), por eso empieza con 01-.
-          cat > 01-ludus-ubuntu.myfrag <<'EOF'
+          # SELinux no se toca aquí: linux-tkg lo activa automáticamente al usar
+          # _distro="Fedora" (AUDIT, SECURITY_SELINUX, DEFAULT_SECURITY_SELINUX y LSM).
+          cat > 01-ludus-fedora.myfrag <<'EOF'
           # CONFIG_DEBUG_INFO_NONE is not set
           CONFIG_DEBUG_INFO_DWARF5=y
           CONFIG_DEBUG_INFO_BTF=y
           CONFIG_DEBUG_INFO_BTF_MODULES=y
-          CONFIG_SECURITY_APPARMOR=y
-          # CONFIG_DEFAULT_SECURITY_DAC is not set
-          CONFIG_DEFAULT_SECURITY_APPARMOR=y
-          CONFIG_LSM="landlock,lockdown,yama,integrity,apparmor,bpf"
           EOF
-          echo "Contenido del fragmento 01-ludus-ubuntu.myfrag:"
-          cat 01-ludus-ubuntu.myfrag
+          echo "Contenido del fragmento 01-ludus-fedora.myfrag:"
+          cat 01-ludus-fedora.myfrag
 
       - name: Registrar commit de linux-tkg
         working-directory: linux-tkg
@@ -272,20 +248,28 @@ jobs:
           echo 'CONFIG_MODULE_SIG_ALL=n' >> 99-no-zstd-modules.myfrag
           echo "Fragmento creado: $(pwd)/99-no-zstd-modules.myfrag"
 
-      - name: Compilar kernel (no interactivo)
-        working-directory: linux-tkg
+      - name: Compilar kernel RPM en Fedora 45
         shell: bash
         run: |
-          chmod +x install.sh
-          # Responder prompts con sus valores por defecto, sin reintentar todo el build.
-          set +o pipefail
-          yes "" 2>/dev/null | ./install.sh install
+          set -euo pipefail
+
+          # Pasar al contenedor las variables _... (job env + GITHUB_ENV de pasos previos).
+          env | grep -E '^_[A-Za-z0-9_]+=' | sort > "$GITHUB_WORKSPACE/.build-env"
+
+          docker run --rm \
+            --name "ludus-kernel-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -w "$GITHUB_WORKSPACE/linux-tkg" \
+            --env-file "$GITHUB_WORKSPACE/.build-env" \
+            -e GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            "$FEDORA_IMAGE" \
+            bash -euo pipefail "$GITHUB_WORKSPACE/.github/scripts/build-fedora.sh"
 
       - name: Subir logs de build si falla
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: build-logs-${{ env._processor_opt }}-${{ github.run_attempt }}
+          name: build-logs-fedora-${{ env._processor_opt }}-${{ github.run_attempt }}
           path: |
             linux-tkg/logs/
             linux-tkg/kernelconfig.new
@@ -293,21 +277,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Recolectar .deb
+      - name: Recolectar .rpm
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist
-          # Buscar y copiar .deb, excluyendo los de debug y libc-dev
-          find . -type f -name "*.deb" -not -path "./dist/*" | while read deb; do
-            if [[ "$deb" != *"-dbg_"* ]] && [[ "$deb" != *"libc-dev"* ]]; then
-              cp -v "$deb" dist/
-            else
-              echo "Ignorando paquete de debug: $deb"
-            fi
+          find linux-tkg/RPMS -maxdepth 1 -type f -name "*.rpm" | sort | while read -r rpm; do
+            base="$(basename "$rpm")"
+            case "$base" in
+              kernel-headers*)
+                echo "Ignorando kernel-headers (evita conflicto con kernel-headers de Fedora): $base"
+                ;;
+              *-debuginfo-*|*-debugsource-*)
+                echo "Ignorando paquete de debug: $base"
+                ;;
+              *)
+                cp -v "$rpm" dist/
+                ;;
+            esac
           done
-          
-          if [ -z "$(ls -A dist/*.deb 2>/dev/null)" ]; then
-            echo "No se encontraron .deb"; exit 1
+
+          if [ -z "$(ls -A dist/*.rpm 2>/dev/null)" ]; then
+            echo "No se encontraron .rpm"; exit 1
           fi
           echo "Paquetes encontrados:"
           ls -lh dist
@@ -316,16 +307,18 @@ jobs:
         id: meta
         shell: bash
         run: |
-          DEB="$(ls dist/*.deb | head -n1)"
-          VER="$(dpkg-deb -f "$DEB" Version || true)"
+          VER=""
+          if [ -f "$GITHUB_WORKSPACE/.kernel_rpm_version" ]; then
+            VER="$(tr -d '\r\n' < "$GITHUB_WORKSPACE/.kernel_rpm_version")"
+          fi
           [ -z "$VER" ] && VER="unknown-${GITHUB_RUN_NUMBER}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
       - name: Subir artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: linux-${{ env._processor_opt }}-${{ steps.meta.outputs.version }}
-          path: dist/*.deb
+          name: linux-fedora-${{ env._processor_opt }}-${{ steps.meta.outputs.version }}
+          path: dist/*.rpm
           if-no-files-found: error
           retention-days: 7
 
@@ -334,9 +327,9 @@ jobs:
         id: release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.event.inputs.release_tag || format('linux-ludus-{0}', github.event.inputs.kernel_version) }}
-          name: Linux-Ludus ${{ steps.meta.outputs.version }}
-          files: dist/*.deb
+          tag_name: ${{ github.event.inputs.release_tag || format('linux-ludus-fedora-{0}', github.event.inputs.kernel_version) }}
+          name: Linux-Ludus Fedora ${{ steps.meta.outputs.version }}
+          files: dist/*.rpm
           draft: false
           prerelease: false
           fail_on_unmatched_files: false
@@ -352,8 +345,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.release_tag || format('linux-ludus-{0}', github.event.inputs.kernel_version) }}"
-          TITLE="Linux-Ludus ${{ steps.meta.outputs.version }}"
+          TAG="${{ github.event.inputs.release_tag || format('linux-ludus-fedora-{0}', github.event.inputs.kernel_version) }}"
+          TITLE="Linux-Ludus Fedora ${{ steps.meta.outputs.version }}"
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release '$TAG' no existe; creándolo…"
@@ -362,5 +355,5 @@ jobs:
             echo "Release '$TAG' existe; actualizando…"
           fi
 
-          echo "Subiendo assets (.deb)…"
-          gh release upload "$TAG" dist/*.deb --clobber
+          echo "Subiendo assets (.rpm)…"
+          gh release upload "$TAG" dist/*.rpm --clobber
