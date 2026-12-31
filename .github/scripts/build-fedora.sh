@@ -13,6 +13,16 @@ uname -a
 # linux-tkg's install.sh installs its own (Fedora) dependency list afterwards.
 dnf install -y sudo git gawk rpm
 
+# The kernel build invokes the host `zstd` CLI to compress the image
+# (CONFIG_KERNEL_ZSTD). linux-tkg's `dnf install ... zstd ...` does not upgrade
+# an already-installed zstd, while its other dependencies can upgrade libzstd
+# to a newer release. That leaves zstd/new-libzstd mismatched, which fails with
+# "incorrect library version (expecting : ... ; actual : ...)". Upgrade both
+# together so they always come from the same Fedora update.
+dnf install -y zstd libzstd
+dnf upgrade -y zstd libzstd
+zstd --version
+
 # The workspace is bind-mounted from the runner and may be owned by another UID.
 git config --global --add safe.directory '*'
 
